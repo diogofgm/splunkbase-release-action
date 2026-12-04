@@ -147,7 +147,6 @@ class PublishTests(unittest.TestCase):
         self.assertIn("check_python_sdk failed", message)
         self.assertNotIn(MARKER, message)
         self.assertNotIn(MARKER, caught.exception.summary)
-        self.assertIn("A GitHub release was not created.", caught.exception.summary)
         self.assertEqual(transport.package_gets(), [])
         self.assertEqual(len(transport.posts()), 1)
 
@@ -180,7 +179,6 @@ class PublishTests(unittest.TestCase):
         self.assertIn("validation failed", text)
         self.assertIn("check_x failed", text)
         self.assertIn("bin/a.py", text)
-        self.assertIn("A GitHub release was not created.", text)
 
     def test_string_failure_message_is_kept(self):
         transport = FakeTransport(polls=[{"result": "failed", "message": "AppInspect rejected the package"}])
@@ -460,6 +458,45 @@ class _Server(HTTPServer):
         self.posts = []
         self._thread = threading.Thread(target=self.serve_forever, daemon=True)
         self._thread.start()
+
+
+class WorkflowContractTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = (ROOT / ".github/workflows/splunkbase-release-action.yml").read_text()
+
+    def test_workflow_only_publishes_to_splunkbase(self):
+        self.assertNotIn("create_github_release", self.workflow)
+        self.assertNotIn("github_release", self.workflow)
+        self.assertNotIn("GH_TOKEN", self.workflow)
+        self.assertNotIn("contents: write", self.workflow)
+        self.assertNotIn("github_release.py", self.workflow)
+
+    def test_scripts_come_from_the_called_workflow_commit(self):
+        self.assertIn("repository: ${{ job.workflow_repository }}", self.workflow)
+        self.assertIn("ref: ${{ job.workflow_sha }}", self.workflow)
+
+    def test_outputs_are_splunkbase_only(self):
+        for name in ("package_id:", "release_id:", "splunkbase_status:", "splunkbase_url:"):
+            self.assertIn(name, self.workflow)
+        self.assertNotIn("\npermissions:", "\n" + self.workflow)
+
+    def test_existing_upload_contract_is_unchanged(self):
+        self.assertIn("--visibility true", self.workflow)
+        self.assertIn("needs.build.outputs.addon_name", self.workflow)
+        self.assertNotIn("needs.build.outputs.ADDON_NAME", self.workflow)
+        self.assertNotIn("::set-output", self.workflow)
+        self.assertNotIn("curl", self.workflow)
+        for line in self.workflow.splitlines():
+            if "echo" in line and any(token in line for token in ("PASSWORD", "TOKEN", "SECRET", "SESSION")):
+                self.fail(line)
+
+    def test_publish_script_polls_the_v1_package_endpoint(self):
+        script = (ROOT / "scripts/splunkbase_publish.py").read_text()
+        self.assertIn("/api/v1/app/", script)
+        self.assertIn("/new_release/", script)
+        self.assertIn("/api/v1/package/", script)
+        self.assertIn("https://api.splunk.com/2.0/rest/login/splunk", script)
+        self.assertNotIn("github_release", script)
 
 
 class RedirectOpenerTests(unittest.TestCase):

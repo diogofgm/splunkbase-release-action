@@ -497,8 +497,7 @@ class SplunkbaseClient:
                     return "pass", release_id
                 if kind == "fail":
                     raise SplunkbaseError(
-                        f"Splunkbase validation failed for package {package_id} (app {app_id}).\n{last_snippet}\n"
-                        "A GitHub release was not created.",
+                        f"Splunkbase validation failed for package {package_id} (app {app_id}).\n{last_snippet}",
                         summary=_status_summary(app_id, package_id, "fail", last_snippet, failed=True),
                     )
             elif status == 429 or status == 0 or status >= 500:
@@ -555,8 +554,6 @@ def _upload_summary(app_id: str, filename: str, status: int, detail: str) -> str
             _fence(detail),
             "```",
             "",
-            "A GitHub release was not created.",
-            "",
         ]
     )
 
@@ -575,9 +572,6 @@ def _status_summary(app_id: str, package_id: str, status: str, detail: str, *, f
         f"Listing: {splunkbase_listing_url(app_id)}",
         "",
     ]
-    if failed:
-        lines.append("A GitHub release was not created.")
-        lines.append("")
     return "\n".join(lines)
 
 

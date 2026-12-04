@@ -2,7 +2,7 @@
 
 This repository provides a reusable workflow that builds a Splunk app and publishes it to Splunkbase.
 
-Existing callers keep working without changes. New inputs default to the previous behavior: the package is uploaded with `visibility=true`, and a GitHub release is created only when the caller opts in.
+Existing callers keep working without changes. The package is still uploaded with `visibility=true`. The workflow now waits until Splunkbase reports that validation finished, and the job fails when the package was not accepted.
 
 ## Usage
 
@@ -37,37 +37,6 @@ jobs:
       SPLUNKBASE_PASSWORD: ${{ secrets.SPLUNKBASE_PASSWORD }}
 ```
 
-#### Caller workflow with a GitHub release
-
-The release is created on the **caller** repository after Splunkbase reports that validation passed. `contents: write` is required only when `create_github_release` is true.
-
-```yaml
-name: Release to Splunkbase
-on: workflow_dispatch
-
-permissions:
-  contents: write
-
-jobs:
-  publish:
-    uses: diogofgm/splunkbase-release-action/.github/workflows/splunkbase-release-action.yml@<tag>
-    with:
-      create_github_release: true
-      # Optional. Defaults are listed under Inputs.
-      # github_release_tag: v1.2.3
-      # github_release_notes: "Shipped to Splunkbase."
-      # github_release_generate_notes: true
-      # github_release_draft: false
-      # github_release_prerelease: false
-    secrets:
-      SPLUNKBASE_USER: ${{ secrets.SPLUNKBASE_USER }}
-      SPLUNKBASE_PASSWORD: ${{ secrets.SPLUNKBASE_PASSWORD }}
-      # Optional. Omit it to use the caller GITHUB_TOKEN.
-      # A PAT is needed when the new release should trigger other workflows,
-      # because events created with GITHUB_TOKEN do not start workflows.
-      # GH_TOKEN: ${{ secrets.RELEASE_PAT }}
-```
-
 #### `.splunkbase`
 
 ```
@@ -78,21 +47,13 @@ SPLUNKBASE_SPLUNK_CIM_VERSION=4.x
 
 `SPLUNKBASE_ID` is the numeric id in the app's Splunkbase URL (`https://splunkbase.splunk.com/app/XXXX/`). `SPLUNKBASE_SPLUNK_CIM_VERSION` may be omitted.
 
-The add-on id and version still come from `package/default/app.conf` (`id` and `version`). The GitHub release tag defaults to `v` plus that version.
+The add-on id and version come from `package/default/app.conf` (`id` and `version`).
 
 ## Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
 | `ucc_gen_version` | `5.10.2` | `ucc-gen` version installed to build the app. |
-| `create_github_release` | `false` | Create a GitHub release and attach the built package after Splunkbase validation passes. |
-| `github_release_tag` | `v<version>` | Tag to create. |
-| `github_release_name` | `<add-on id> <version>` | Release title. |
-| `github_release_notes` | empty | Release notes. Prepended to generated notes when both are set. |
-| `github_release_generate_notes` | `true` | Ask GitHub to generate notes from commits. Used only when a release is created. |
-| `github_release_draft` | `false` | Create the release as a draft. |
-| `github_release_prerelease` | `false` | Mark the release as a prerelease. |
-| `github_release_target` | caller commit (`github.sha`) | Commit or branch the tag points at. |
 | `validation_timeout_seconds` | `900` | How long to wait for Splunkbase validation. Maximum `3600`. |
 | `validation_poll_interval_seconds` | `15` | Delay between status checks. Minimum `1`. |
 
@@ -102,7 +63,6 @@ The add-on id and version still come from `package/default/app.conf` (`id` and `
 | --- | --- | --- |
 | `SPLUNKBASE_USER` | yes | splunk.com username |
 | `SPLUNKBASE_PASSWORD` | yes | splunk.com password |
-| `GH_TOKEN` | no | Token used to create the GitHub release. Defaults to the caller `GITHUB_TOKEN`. |
 
 Credentials are passed through the environment and are not printed. The Splunk API token is masked in the Actions log.
 
@@ -116,22 +76,8 @@ Credentials are passed through the environment and are not printed. The Splunk A
 | `release_id` | Splunkbase release id (`message.release_file`) after validation passes. |
 | `splunkbase_status` | Terminal validation result (`pass`). |
 | `splunkbase_url` | `https://splunkbase.splunk.com/app/<id>/` |
-| `github_release_url` | Release URL, or empty when no GitHub release was requested. |
 
-The publish and release jobs also write a markdown summary to the workflow run (`GITHUB_STEP_SUMMARY`).
-
-## Permissions
-
-Leave the caller workflow permissions as they are when `create_github_release` is false. This reusable workflow does not declare its own `permissions` block, so it cannot raise or lower the caller's token.
-
-Creating a release needs `contents: write` on the caller workflow:
-
-```yaml
-permissions:
-  contents: write
-```
-
-That scope lets `GITHUB_TOKEN` create the tag, the release, and the package asset. Pass `GH_TOKEN` when the release should start other workflows.
+The publish job writes a markdown summary to the workflow run (`GITHUB_STEP_SUMMARY`).
 
 ## What the publish step does
 
@@ -142,13 +88,7 @@ That scope lets `GITHUB_TOKEN` create the tag, the release, and the package asse
 5. Poll `GET https://splunkbase.splunk.com/api/v1/package/<package id>/` until `result` is terminal (`pass` / `fail` and the same words in a few spellings), the request is unauthorized, or the timeout is reached. `ready` and `processing` stay in progress.
 6. Succeed only when the status is a pass **and** the body includes a release id (`message.release_file`). The job fails with Splunkbase's `detail`, `errors`, and `message` text when validation fails.
 
-The upload request is not retried. A 5xx response can still have created the release, and Splunkbase rejects another upload while validation is in progress.
-
-### Why the GitHub release waits for Splunkbase
-
-The GitHub release is a separate job that runs only after the Splunkbase job succeeds. The tag and release are the caller's record that this version shipped, and the asset is the package Splunkbase accepted. Creating them first would leave a tag for a version Splunkbase rejected, and a re-run would fail on the existing tag while the app was still unpublished.
-
-If the release job fails, Splunkbase has already accepted the package. Re-run the failed **GitHub release** job from the workflow run. That retries the release and does not upload to Splunkbase again. Re-running the whole workflow sends another upload, which Splunkbase can reject as a duplicate or as a release that is still pending.
+The upload request is not retried. A 5xx response can still have created the release, and Splunkbase rejects another upload while validation is in progress. Re-running the workflow sends another upload, which Splunkbase can reject as a duplicate or as a release that is still pending.
 
 ## API behavior that was not verified live
 
