@@ -7,6 +7,35 @@ on:
         required: false
         type: string
         default: "5.10.2"
+      validation_timeout_seconds:
+        description: "Seconds to wait for Splunkbase package validation to reach a terminal state. Maximum 3600."
+        required: false
+        type: number
+        default: 900
+      validation_poll_interval_seconds:
+        description: "Seconds between Splunkbase package status checks. Minimum 1."
+        required: false
+        type: number
+        default: 15
+    outputs:
+      addon_name:
+        description: "Add-on id read from package/default/app.conf."
+        value: ${{ jobs.build.outputs.addon_name }}
+      addon_version:
+        description: "Add-on version read from package/default/app.conf."
+        value: ${{ jobs.build.outputs.addon_version }}
+      package_id:
+        description: "Package id returned by the Splunkbase new_release upload."
+        value: ${{ jobs.splunkbase-release.outputs.package_id }}
+      release_id:
+        description: "Splunkbase release id reported after validation passes (message.release_file)."
+        value: ${{ jobs.splunkbase-release.outputs.release_id }}
+      splunkbase_status:
+        description: "Terminal Splunkbase validation result. pass means the package was accepted."
+        value: ${{ jobs.splunkbase-release.outputs.splunkbase_status }}
+      splunkbase_url:
+        description: "Splunkbase listing URL for the app."
+        value: ${{ jobs.splunkbase-release.outputs.splunkbase_url }}
     secrets:
       SPLUNKBASE_USER:
         description: "Splunkbase username"
@@ -15,79 +44,113 @@ on:
         description: "Splunkbase password"
         required: true
 
-
 jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
-      addon_name: ${{ steps.addon_name.outputs.ADDON_NAME }}
-      addon_version: ${{ steps.addon_version.outputs.ADDON_VERSION }}
+      addon_name: ${{ steps.addon_name.outputs.addon_name }}
+      addon_version: ${{ steps.addon_version.outputs.addon_version }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
         with:
-          python-version: 3.9
+          python-version: "3.9"
       - name: Get version
         id: addon_version
         run: |
-          ADDON_VERSION=$(cat package/default/app.conf | grep -e ^version | awk '{print $3}')
-          echo "::set-output name=ADDON_VERSION::$ADDON_VERSION"
+          ADDON_VERSION=$(grep -e '^version' package/default/app.conf | awk '{print $3}' | head -n 1)
+          if [ -z "$ADDON_VERSION" ]; then
+            echo "::error::Could not read version from package/default/app.conf"
+            exit 1
+          fi
+          echo "addon_version=$ADDON_VERSION" >> "$GITHUB_OUTPUT"
       - name: Get addon name
         id: addon_name
         run: |
-          ADDON_NAME=$(cat package/default/app.conf | grep -e ^id | awk '{print $3}')
-          echo "::set-output name=ADDON_NAME::$ADDON_NAME"
+          ADDON_NAME=$(grep -e '^id' package/default/app.conf | awk '{print $3}' | head -n 1)
+          if [ -z "$ADDON_NAME" ]; then
+            echo "::error::Could not read id from package/default/app.conf"
+            exit 1
+          fi
+          echo "addon_name=$ADDON_NAME" >> "$GITHUB_OUTPUT"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install --upgrade splunk-packaging-toolkit==1.0.1 splunk-add-on-ucc-framework==${{ inputs.ucc_gen_version }}
       - name: Building app
         run: |
-          ucc-gen --ta-version ${{ steps.addon_version.outputs.ADDON_VERSION }}
+          ucc-gen --ta-version ${{ steps.addon_version.outputs.addon_version }}
       - name: Packaging app
         run: |
           mkdir dist
-          slim package output/${{ steps.addon_name.outputs.ADDON_NAME }} -o dist/
+          slim package output/${{ steps.addon_name.outputs.addon_name }} -o dist/
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: ${{ steps.addon_name.outputs.ADDON_NAME }}-${{ steps.addon_version.outputs.ADDON_VERSION }}.tar.gz
+          name: ${{ steps.addon_name.outputs.addon_name }}-${{ steps.addon_version.outputs.addon_version }}.tar.gz
           path: dist/
+          if-no-files-found: error
 
   splunkbase-release:
     name: Splunkbase release
     runs-on: ubuntu-latest
     needs: build
+    outputs:
+      package_id: ${{ steps.publish.outputs.package_id }}
+      release_id: ${{ steps.publish.outputs.release_id }}
+      splunkbase_status: ${{ steps.publish.outputs.splunkbase_status }}
+      splunkbase_url: ${{ steps.publish.outputs.splunkbase_url }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: ${{ needs.build.outputs.ADDON_NAME }}-${{ needs.build.outputs.ADDON_VERSION }}.tar.gz
+          name: ${{ needs.build.outputs.addon_name }}-${{ needs.build.outputs.addon_version }}.tar.gz
           path: dist
-      - name: Load ENV variables
-        id: vars
-        run: |
-          source .splunkbase
-          echo ::set-output name=SPLUNKBASE_ID::"$SPLUNKBASE_ID"
-          echo ::set-output name=SPLUNKBASE_SPLUNK_VERSION::"$SPLUNKBASE_SPLUNK_VERSION"
-          echo ::set-output name=SPLUNKBASE_SPLUNK_CIM_VERSION::"$SPLUNKBASE_SPLUNK_CIM_VERSION"
-          echo $SPLUNKBASE_ID
-          echo $SPLUNKBASE_SPLUNK_VERSION
-          echo $SPLUNKBASE_SPLUNK_CIM_VERSION
-      - name: Authenticate to Splunkbase
-        id: login
-        shell: bash
-        run: |
-          curl --location --request POST 'https://splunkbase.splunk.com/api/account:login/' --data-urlencode 'username='"${{ secrets.SPLUNKBASE_USER }}"'' --data-urlencode 'password='"${{ secrets.SPLUNKBASE_PASSWORD }}"'' > login.xml
-          ls
-          pwd
-          AUTH=$(awk '/id/{printf $1}' login.xml | cut -d'>' -f2 | cut -d'<' -f1)
-          echo ::set-output name=SPLUNKBASE_SESSION_ID::"$AUTH"
+      # Scripts live in this reusable workflow's repository. job.workflow_* is
+      # that repository and the commit the caller pinned, not the caller repo.
+      - name: Checkout release action scripts
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: splunkbase-release-action-src
+          persist-credentials: false
       - name: Publish to Splunkbase
-        shell: bash
+        id: publish
+        env:
+          SPLUNKBASE_USER: ${{ secrets.SPLUNKBASE_USER }}
+          SPLUNKBASE_PASSWORD: ${{ secrets.SPLUNKBASE_PASSWORD }}
+          VALIDATION_TIMEOUT_SECONDS: ${{ inputs.validation_timeout_seconds }}
+          VALIDATION_POLL_INTERVAL_SECONDS: ${{ inputs.validation_poll_interval_seconds }}
+          ADDON_NAME: ${{ needs.build.outputs.addon_name }}
+          ADDON_VERSION: ${{ needs.build.outputs.addon_version }}
         run: |
-          ls dist
-          echo ${{ steps.login.outputs.SPLUNKBASE_SESSION_ID }}
-          echo ${{ steps.vars.outputs.SPLUNKBASE_ID }}
-          echo ${{ steps.vars.outputs.SPLUNKBASE_SPLUNK_VERSION }}
-          echo ${{ steps.vars.outputs.SPLUNKBASE_SPLUNK_CIM_VERSION }}
-          curl -u ${{ secrets.SPLUNKBASE_USER }}:${{ secrets.SPLUNKBASE_PASSWORD }} --request POST https://splunkbase.splunk.com/api/v1/app/${{ steps.vars.outputs.SPLUNKBASE_ID }}/new_release/ -F "files[]=@dist/${{ needs.build.outputs.ADDON_NAME }}-${{ needs.build.outputs.ADDON_VERSION }}.tar.gz" -F "filename=${{ needs.build.outputs.ADDON_NAME }}-${{ needs.build.outputs.ADDON_VERSION }}.tar.gz" -F "cim_versions=${{ steps.vars.outputs.SPLUNKBASE_SPLUNK_CIM_VERSION }}" -F "splunk_versions=${{ steps.vars.outputs.SPLUNKBASE_SPLUNK_VERSION }}" -F "visibility=true"
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          set -a
+          source .splunkbase
+          set +a
+          if [ -z "${SPLUNKBASE_ID:-}" ]; then
+            echo "::error::.splunkbase must set SPLUNKBASE_ID"
+            exit 1
+          fi
+          if [ -z "${SPLUNKBASE_SPLUNK_VERSION:-}" ]; then
+            echo "::error::.splunkbase must set SPLUNKBASE_SPLUNK_VERSION"
+            exit 1
+          fi
+          package="dist/${ADDON_NAME}-${ADDON_VERSION}.tar.gz"
+          if [ ! -f "$package" ]; then
+            echo "::error::Package not found at ${package}"
+            ls -la dist >&2 || true
+            exit 1
+          fi
+          echo "Publishing ${package} to Splunkbase app ${SPLUNKBASE_ID} (Splunk ${SPLUNKBASE_SPLUNK_VERSION})."
+          python3 splunkbase-release-action-src/scripts/splunkbase_publish.py \
+            --app-id "$SPLUNKBASE_ID" \
+            --package "$package" \
+            --splunk-versions "$SPLUNKBASE_SPLUNK_VERSION" \
+            --cim-versions "${SPLUNKBASE_SPLUNK_CIM_VERSION:-}" \
+            --visibility true \
+            --timeout "$VALIDATION_TIMEOUT_SECONDS" \
+            --poll-interval "$VALIDATION_POLL_INTERVAL_SECONDS"
