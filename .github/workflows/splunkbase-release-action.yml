@@ -54,7 +54,10 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
         with:
-          python-version: "3.9"
+          # ubuntu-latest is Ubuntu 26.04. Python 3.12 is published for that
+          # image and is inside the <3.14 range required by splunk-packaging-toolkit
+          # 1.2.8 and current ucc-gen releases.
+          python-version: "3.12"
       - name: Get version
         id: addon_version
         run: |
@@ -76,7 +79,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install --upgrade splunk-packaging-toolkit==1.0.1 splunk-add-on-ucc-framework==${{ inputs.ucc_gen_version }}
+          # Toolkit 1.0.1 imports collections.Iterable and imp, which current
+          # Python releases no longer provide. 1.2.8 keeps `slim package -o`.
+          pip install --upgrade splunk-packaging-toolkit==1.2.8 splunk-add-on-ucc-framework==${{ inputs.ucc_gen_version }}
       - name: Building app
         run: |
           ucc-gen --ta-version ${{ steps.addon_version.outputs.addon_version }}
